@@ -1,0 +1,68 @@
+spring:
+  application:
+    name: durable-job-scheduler
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/scheduler}
+    username: ${DB_USER:postgres}
+    password: ${DB_PASSWORD:postgres}
+    hikari:
+      # Must comfortably exceed worker concurrency: each worker needs a connection to claim and
+      # another to record. Undersizing here shows up as workers blocking on connection acquisition,
+      # which looks exactly like a slow database and is diagnosed very differently.
+      maximum-pool-size: 20
+      minimum-idle: 5
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          batch_size: 30
+        order_updates: true
+  flyway:
+    enabled: true
+
+server:
+  port: ${SERVER_PORT:8085}
+
+scheduler:
+  # Blank means "derive from hostname + random suffix". The random part matters: a restarted pod can
+  # reuse a hostname, and a new process inheriting the old identity could renew a lease the previous
+  # instance held -- exactly the takeover the lease exists to prevent.
+  instance-id: ${INSTANCE_ID:}
+
+  worker:
+    enabled: true
+    concurrency: 4
+    batch-size: 10
+    idle-poll-interval: 500ms
+    default-lease-duration: 5m
+    reaper-interval: 30s
+
+  backoff:
+    base: 2s
+    max: 30m
+    multiplier: 2.0
+
+  cron:
+    enabled: true
+    materialise-interval: 10s
+    # Materialising ahead means a scheduler outage shorter than this causes NO missed runs.
+    look-ahead: 5m
+    # Caps the burst after an outage. Without it, a scheduler down for a week fires every missed
+    # occurrence at once -- usually far worse than the missed runs themselves.
+    max-catch-up-occurrences: 10
+    lease-duration: 30s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      show-details: always
+
+logging:
+  level:
+    com.portfolio.scheduler: INFO
