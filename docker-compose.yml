@@ -1,0 +1,57 @@
+# Three scheduler instances against one Postgres.
+#
+# Running THREE is the point: it demonstrates that SKIP LOCKED lets workers scale horizontally
+# without double-execution, and that leader election keeps cron materialisation on exactly one
+# instance. A single-instance compose file would hide both properties.
+services:
+  postgres:
+    image: postgres:16-alpine
+    ports: ["5432:5432"]
+    environment:
+      POSTGRES_USER: scheduler
+      POSTGRES_PASSWORD: scheduler
+      POSTGRES_DB: scheduler
+    command:
+      - postgres
+      # The claim query runs constantly across every worker on every instance; more connections and
+      # buffer space keep it off disk.
+      - -c
+      - max_connections=200
+      - -c
+      - shared_buffers=256MB
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U scheduler"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  scheduler-1: &scheduler
+    build: .
+    ports: ["8085:8085"]
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/scheduler
+      DB_USER: scheduler
+      DB_PASSWORD: scheduler
+      INSTANCE_ID: scheduler-1
+    depends_on:
+      postgres: { condition: service_healthy }
+    # Longer than the 30s worker drain timeout, so a rolling restart lets in-flight jobs finish.
+    stop_grace_period: 45s
+
+  scheduler-2:
+    <<: *scheduler
+    ports: ["8086:8085"]
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/scheduler
+      DB_USER: scheduler
+      DB_PASSWORD: scheduler
+      INSTANCE_ID: scheduler-2
+
+  scheduler-3:
+    <<: *scheduler
+    ports: ["8087:8085"]
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/scheduler
+      DB_USER: scheduler
+      DB_PASSWORD: scheduler
+      INSTANCE_ID: scheduler-3
