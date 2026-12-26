@@ -2,6 +2,7 @@ package com.portfolio.scheduler.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.portfolio.scheduler.domain.JobAttempt;
 import com.portfolio.scheduler.domain.JobStatus;
 import com.portfolio.scheduler.handler.JobContext;
 import com.portfolio.scheduler.handler.JobHandler;
@@ -11,7 +12,11 @@ import com.portfolio.scheduler.queue.JobAttemptRepository;
 import com.portfolio.scheduler.queue.JobQueue;
 import com.portfolio.scheduler.queue.JobRepository;
 import java.time.Duration;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -20,6 +25,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * Retry, poison-pill isolation, and the transient/permanent distinction.
@@ -50,6 +56,12 @@ class RetryAndPoisonTest extends SchedulerTestBase {
     private JobExecutor executor;
 
     @Autowired
+    private LeaseReaper reaper;
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    @Autowired
     private AlwaysFailsHandler alwaysFails;
 
     @Autowired
@@ -63,8 +75,9 @@ class RetryAndPoisonTest extends SchedulerTestBase {
         failsTwice.invocations.set(0);
     }
 
-    /** Drives one full claim/execute/record cycle. */
+    /** Drives one full claim/execute/record cycle, without waiting out the random retry delay. */
     private void runOnce() {
+        jdbc.update("UPDATE job SET run_at = now() - interval '1 second' WHERE status = 'PENDING'");
         var claimed = executor.claim("test-worker", 10);
         for (var job : claimed) {
             executor.recordOutcome(job, "test-worker", executor.execute(job, "test-worker"));
@@ -210,6 +223,40 @@ class RetryAndPoisonTest extends SchedulerTestBase {
         var replayed = jobs.findById(job.getId()).orElseThrow();
         assertThat(replayed.getStatus()).isEqualTo(JobStatus.PENDING);
         assertThat(replayed.getAttempts()).as("a fresh budget").isZero();
+    }
+
+    @Test
+    @DisplayName("a worker that lost its lease cannot overwrite the job's new owner")
+    void lateResultFromLostLeaseIsIgnored() {
+        var job = queue.enqueue("test-succeeds", Map.of());
+        var stale = executor.claim("worker-a", 1).getFirst();
+        jdbc.update("UPDATE job SET leased_until = now() - interval '1 minute' WHERE id = ?", job.getId());
+        reaper.reap();
+        jdbc.update("UPDATE job SET run_at = now() - interval '1 minute' WHERE id = ?", job.getId());
+        executor.claim("worker-b", 1);
+
+        executor.recordOutcome(stale, "worker-a", JobExecutor.Outcome.transientFailure("too late"));
+
+        var current = jobs.findById(job.getId()).orElseThrow();
+        assertThat(current.getStatus()).isEqualTo(JobStatus.RUNNING);
+        assertThat(current.getLeasedBy()).isEqualTo("worker-b");
+        assertThat(attempts.findByJobIdOrderByAttemptAsc(job.getId()))
+                .extracting(JobAttempt::getOutcome).containsExactly("LEASE_LOST");
+    }
+
+    @Test
+    @DisplayName("the idempotency key also holds with custom attempts, and when callers race")
+    void idempotencyKeyHoldsUnderConcurrency() throws Exception {
+        try (var pool = Executors.newFixedThreadPool(8)) {
+            var results = pool.invokeAll(Collections.<Callable<String>>nCopies(16, () ->
+                    queue.enqueue("test-succeeds", Map.of(), Duration.ZERO, "same-key", 3, 50).getId()));
+            var ids = new HashSet<String>();
+            for (var result : results) {
+                ids.add(result.get());
+            }
+            assertThat(ids).hasSize(1);
+        }
+        assertThat(jobs.count()).isEqualTo(1);
     }
 
     @Test

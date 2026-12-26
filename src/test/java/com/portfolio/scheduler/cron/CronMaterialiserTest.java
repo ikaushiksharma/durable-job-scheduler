@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.portfolio.scheduler.domain.JobStatus;
 import com.portfolio.scheduler.integration.SchedulerTestBase;
+import com.portfolio.scheduler.queue.JobQueue;
 import com.portfolio.scheduler.queue.JobRepository;
 import java.time.Duration;
 import java.time.Instant;
@@ -31,6 +32,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
         "scheduler.cron.max-catch-up-occurrences=5"
 })
 class CronMaterialiserTest extends SchedulerTestBase {
+
+    @Autowired
+    private JobQueue queue;
 
     @Autowired
     private CronMaterialiser materialiser;
@@ -140,6 +144,11 @@ class CronMaterialiserTest extends SchedulerTestBase {
                 java.sql.Timestamp.from(existing.getScheduledFor()));
 
         assertThat(duplicates).isEqualTo(1L);
+        assertThat(jobs.count()).isEqualTo(before);
+
+        assertThat(queue.enqueueCronOccurrence(schedule, existing.getScheduledFor()))
+                .as("the losing leader gets a clean 'already exists', not an exception")
+                .isFalse();
         assertThat(jobs.count()).isEqualTo(before);
     }
 

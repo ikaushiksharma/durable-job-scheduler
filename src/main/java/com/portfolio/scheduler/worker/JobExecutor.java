@@ -158,9 +158,20 @@ public class JobExecutor {
     public void recordOutcome(ClaimedJob claimed, String workerId, Outcome outcome) {
         Instant now = clock.instant();
 
-        var job = jobs.findById(claimed.jobId()).orElse(null);
+        var job = jobs.findByIdForUpdate(claimed.jobId()).orElse(null);
         if (job == null) {
             log.warn("Job {} disappeared before its outcome could be recorded", claimed.jobId());
+            return;
+        }
+
+        // The lease may have expired while the handler ran, and another worker may own the job now.
+        // Writing our result would overwrite theirs, or hand a running job to a third worker.
+        if (!job.isLeasedBy(workerId, claimed.attempt())) {
+            attempts.save(JobAttempt.of(job.getId(), claimed.attempt(), workerId,
+                    claimed.claimedAt(), now, "LEASE_LOST", outcome.error()));
+            counter(job.getJobType(), "lease_lost").increment();
+            log.warn("Job {} attempt {} finished after its lease was lost; result ignored",
+                    job.getId(), claimed.attempt());
             return;
         }
 

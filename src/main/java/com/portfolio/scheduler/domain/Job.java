@@ -151,6 +151,11 @@ public class Job {
         this.updatedAt = now;
     }
 
+    /** The attempt number matters: all threads of one instance share the same worker id. */
+    public boolean isLeasedBy(String workerId, int attempt) {
+        return status == JobStatus.RUNNING && workerId.equals(leasedBy) && attempts == attempt;
+    }
+
     public void succeed(Instant now) {
         this.status = JobStatus.SUCCEEDED;
         this.completedAt = now;
@@ -213,8 +218,8 @@ public class Job {
     }
 
     public void cancel(Instant now) {
-        if (status == JobStatus.RUNNING) {
-            throw new IllegalStateException("Cannot cancel job " + id + " while it is running");
+        if (status != JobStatus.PENDING) {
+            throw new IllegalStateException("Only PENDING jobs can be cancelled, was " + status);
         }
         this.status = JobStatus.CANCELLED;
         this.completedAt = now;

@@ -14,8 +14,10 @@ import java.util.List;
 import java.util.Map;
 import org.springframework.data.domain.Limit;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -82,6 +84,12 @@ public class JobController {
         queue.replay(id);
         return jobs.findById(id).map(JobView::from).map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /** Cancelling a finished job or replaying a live one is the caller's mistake, not a server error. */
+    @ExceptionHandler(IllegalStateException.class)
+    public ProblemDetail invalidTransition(IllegalStateException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
     }
 
     public record EnqueueRequest(

@@ -7,12 +7,13 @@ import com.portfolio.scheduler.domain.JobStatus;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -42,14 +43,16 @@ public class JobQueue {
     private static final Logger log = LoggerFactory.getLogger(JobQueue.class);
 
     private final JobRepository jobs;
+    private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final Counter enqueuedCounter;
     private final Counter deduplicatedCounter;
 
-    public JobQueue(JobRepository jobs, ObjectMapper objectMapper, Clock clock,
+    public JobQueue(JobRepository jobs, JdbcTemplate jdbc, ObjectMapper objectMapper, Clock clock,
                     MeterRegistry meterRegistry) {
         this.jobs = jobs;
+        this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.clock = clock;
         this.enqueuedCounter = Counter.builder("scheduler.jobs.enqueued").register(meterRegistry);
@@ -79,33 +82,7 @@ public class JobQueue {
      */
     @Transactional(propagation = Propagation.REQUIRED)
     public Job enqueue(String jobType, Object payload, Duration delay, String idempotencyKey) {
-        if (idempotencyKey != null) {
-            var existing = jobs.findByIdempotencyKey(idempotencyKey).orElse(null);
-            if (existing != null) {
-                deduplicatedCounter.increment();
-                log.debug("Enqueue suppressed: idempotency key '{}' already maps to job {}",
-                        idempotencyKey, existing.getId());
-                return existing;
-            }
-        }
-
-        Instant runAt = clock.instant().plus(delay == null ? Duration.ZERO : delay);
-        var job = Job.create(UUID.randomUUID().toString(), jobType, toJson(payload),
-                runAt, 5, 100, idempotencyKey);
-
-        try {
-            var saved = jobs.saveAndFlush(job);
-            enqueuedCounter.increment();
-            return saved;
-        } catch (DataIntegrityViolationException e) {
-            // Lost the race on the unique index: another caller inserted the same key between our
-            // check and our insert. Returning their job is the correct idempotent outcome.
-            if (idempotencyKey != null) {
-                deduplicatedCounter.increment();
-                return jobs.findByIdempotencyKey(idempotencyKey).orElseThrow(() -> e);
-            }
-            throw e;
-        }
+        return enqueue(jobType, payload, delay, idempotencyKey, 5, 100);
     }
 
     /** Full control over attempts and priority. */
@@ -115,8 +92,12 @@ public class JobQueue {
         Instant runAt = clock.instant().plus(delay == null ? Duration.ZERO : delay);
         var job = Job.create(UUID.randomUUID().toString(), jobType, toJson(payload),
                 runAt, maxAttempts, priority, idempotencyKey);
-        enqueuedCounter.increment();
-        return jobs.save(job);
+        if (insertIfAbsent(job)) {
+            return jobs.findById(job.getId()).orElseThrow();
+        }
+        log.debug("Enqueue suppressed: idempotency key '{}' already has a job", idempotencyKey);
+        deduplicatedCounter.increment();
+        return jobs.findByIdempotencyKey(idempotencyKey).orElseThrow();
     }
 
     /**
@@ -130,20 +111,38 @@ public class JobQueue {
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public boolean enqueueCronOccurrence(CronSchedule schedule, Instant scheduledFor) {
-        try {
-            var job = Job.forCronOccurrence(UUID.randomUUID().toString(), schedule.getJobType(),
-                    schedule.getPayload(), scheduledFor, schedule.getMaxAttempts(),
-                    schedule.getPriority(), schedule.getId());
-            jobs.saveAndFlush(job);
+        var job = Job.forCronOccurrence(UUID.randomUUID().toString(), schedule.getJobType(),
+                schedule.getPayload(), scheduledFor, schedule.getMaxAttempts(),
+                schedule.getPriority(), schedule.getId());
+        return insertIfAbsent(job);
+    }
+
+    /**
+     * Inserts the job unless its idempotency key or cron occurrence already exists.
+     *
+     * <p>{@code ON CONFLICT DO NOTHING} rather than catching the constraint violation: once a
+     * statement fails, Postgres refuses everything else in that transaction, so a caught duplicate
+     * could neither look up the existing job nor commit.
+     */
+    private boolean insertIfAbsent(Job job) {
+        int inserted = jdbc.update("""
+                INSERT INTO job (id, job_type, idempotency_key, payload, status, priority, run_at,
+                                 max_attempts, created_at, updated_at, cron_schedule_id, scheduled_for)
+                VALUES (?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING
+                """,
+                job.getId(), job.getJobType(), job.getIdempotencyKey(), job.getPayload(),
+                job.getStatus().name(), job.getPriority(), timestamp(job.getRunAt()),
+                job.getMaxAttempts(), timestamp(job.getCreatedAt()), timestamp(job.getCreatedAt()),
+                job.getCronScheduleId(), timestamp(job.getScheduledFor()));
+        if (inserted == 1) {
             enqueuedCounter.increment();
-            return true;
-        } catch (DataIntegrityViolationException e) {
-            // The unique index on (cron_schedule_id, scheduled_for) did its job. Expected, not an
-            // error: it is what makes materialisation safe under a split-brain leadership window.
-            log.debug("Occurrence {} for schedule '{}' already exists",
-                    scheduledFor, schedule.getName());
-            return false;
         }
+        return inserted == 1;
+    }
+
+    private static Timestamp timestamp(Instant instant) {
+        return instant == null ? null : Timestamp.from(instant);
     }
 
     @Transactional
