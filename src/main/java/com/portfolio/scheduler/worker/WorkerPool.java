@@ -18,7 +18,7 @@ import org.springframework.stereotype.Component;
 /**
  * Runs the worker threads that poll, execute, and record.
  *
- * <p>Each worker owns a simple loop: claim a batch, run each job, record each outcome. The loop
+ * <p>Each worker owns a simple loop: claim a job, run it, record the outcome. The loop
  * spins immediately after a non-empty poll and backs off only when the queue was empty — low latency
  * under load without hammering a quiet database twenty times a second.
  *
@@ -102,12 +102,16 @@ public class WorkerPool {
     }
 
     /**
-     * Claims and processes one batch.
+     * Claims and processes one job.
+     *
+     * <p>One at a time on purpose. The lease starts at the claim, so claiming ten jobs and running
+     * them one after the other lets the later leases run out while they wait, and another worker
+     * runs the same job again.
      *
      * @return number of jobs processed
      */
     public int pollOnce() {
-        var claimed = executor.claim(instanceId, properties.getWorker().getBatchSize());
+        var claimed = executor.claim(instanceId, 1);
         if (claimed.isEmpty()) {
             return 0;
         }

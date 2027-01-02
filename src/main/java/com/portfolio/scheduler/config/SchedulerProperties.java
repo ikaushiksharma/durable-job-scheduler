@@ -45,16 +45,6 @@ public class SchedulerProperties {
         private int concurrency = 4;
 
         /**
-         * Jobs claimed per poll.
-         *
-         * <p>Larger batches amortise the claim query, but a batch is claimed atomically and held by
-         * one worker — so an oversized batch lets one instance monopolise work that idle instances
-         * could be doing. Keeping it near the concurrency level balances the two.
-         */
-        @Min(1)
-        private int batchSize = 10;
-
-        /**
          * Delay between polls when the queue was empty.
          *
          * <p>Only applied when nothing was found; after a non-empty poll the worker loops
@@ -83,14 +73,6 @@ public class SchedulerProperties {
 
         public void setConcurrency(int concurrency) {
             this.concurrency = concurrency;
-        }
-
-        public int getBatchSize() {
-            return batchSize;
-        }
-
-        public void setBatchSize(int batchSize) {
-            this.batchSize = batchSize;
         }
 
         public Duration getIdlePollInterval() {

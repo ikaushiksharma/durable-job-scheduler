@@ -34,7 +34,6 @@ scheduler:
   worker:
     enabled: true
     concurrency: 4
-    batch-size: 10
     idle-poll-interval: 500ms
     default-lease-duration: 5m
     reaper-interval: 30s

@@ -6,7 +6,7 @@ jitter**, **poison-pill isolation** with an inspectable and replayable dead lett
 **cron scheduling** with lease-based leader election.
 
 Spring Boot 3.5, Java 21, PostgreSQL, Flyway.
-**56 tests, all passing** — including concurrency proofs against a real database.
+**65 tests, all passing** — including concurrency proofs against a real database.
 
 ---
 
@@ -144,7 +144,7 @@ curl localhost:8085/api/jobs/{id}/attempts   # full per-attempt history
 ### Tests
 
 ```bash
-mvn clean verify      # 56 tests; Testcontainers starts a real Postgres
+mvn clean verify      # 65 tests; Testcontainers starts a real Postgres
 ```
 
 > On Colima, point Testcontainers at its socket once:
@@ -192,7 +192,7 @@ mvn clean verify      # 56 tests; Testcontainers starts a real Postgres
 - **Timer separated from transactional worker** — `CronScheduleRunner` vs `CronMaterialiser`,
   `WorkerPool` vs `JobExecutor`. A `@Scheduled` method calling `this.transactionalMethod()` bypasses
   the Spring proxy and runs with **no transaction**, while still looking correct in the source.
-- **Bounded everything** — batch size, retry budget, backoff ceiling, catch-up window, lease
+- **Bounded everything** — one claimed job per worker, retry budget, backoff ceiling, catch-up window, lease
   duration, drain timeout. Every unbounded quantity is an outage waiting for the right input.
 
 ### Testing

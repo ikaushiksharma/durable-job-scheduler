@@ -289,7 +289,7 @@ Hibernate binds the String as `varchar` and Postgres refuses the implicit cast t
 | Bottleneck | Signal | Response |
 |---|---|---|
 | Worker throughput | `active_jobs` pinned at concurrency | More instances — `SKIP LOCKED` scales linearly |
-| Claim contention | claim latency rising | Larger `batchSize`, fewer round trips |
+| Claim contention | claim latency rising | Claim several jobs per query, but only once each one renews its own lease |
 | Connection pool | workers blocked acquiring | Pool must exceed concurrency (claim + record) |
 | Postgres write throughput | ~thousands/sec | Partition `job` by type, or move to a broker |
 
