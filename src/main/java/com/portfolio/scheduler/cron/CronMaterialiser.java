@@ -110,11 +110,15 @@ public class CronMaterialiser {
             return 0;
         }
 
+        Instant watermark = occurrences.getLast();
+
         // If the cap was hit AND there is still more due, we are behind: say so loudly rather than
         // silently dropping occurrences. A quiet truncation looks identical to "nothing was due".
+        // The watermark moves to now, or the next pass would create the runs we just skipped.
         if (occurrences.size() == cap) {
             ZonedDateTime beyond = expression.next(next);
             if (beyond != null && !beyond.toInstant().isAfter(now)) {
+                watermark = now;
                 skippedCounter.increment();
                 log.warn("Schedule '{}' is behind: catch-up capped at {} occurrences, "
                                 + "further overdue runs were skipped",
@@ -133,7 +137,7 @@ public class CronMaterialiser {
             // expected outcome when two instances race, not an error.
         }
 
-        schedule.advanceWatermark(occurrences.getLast());
+        schedule.advanceWatermark(watermark);
         log.debug("Materialised {} occurrence(s) for schedule '{}'", created, schedule.getName());
         return created;
     }

@@ -243,4 +243,20 @@ class CronMaterialiserTest extends SchedulerTestBase {
                 .as("09:00 UTC and 09:00 in Tokyo are different instants")
                 .isNotEqualTo(tokyo.getFirst());
     }
+
+    @Test
+    @DisplayName("overdue runs past the catch-up cap are skipped for good, not created by the next pass")
+    void skippedRunsStaySkipped() {
+        var overdue = schedule("every-minute", "0 * * * * *");
+        overdue.advanceWatermark(Instant.now().minus(Duration.ofHours(1)));
+        schedules.save(overdue);
+
+        materialiser.materialiseAll();
+        materialiser.materialiseAll();
+
+        Long late = jdbc.queryForObject(
+                "SELECT count(*) FROM job WHERE scheduled_for < now() - interval '1 minute'", Long.class);
+        assertThat(late).as("an hour was missed, and the cap is 5").isEqualTo(5);
+        assertThat(jobs.count()).as("and upcoming runs are created again").isGreaterThan(5);
+    }
 }
