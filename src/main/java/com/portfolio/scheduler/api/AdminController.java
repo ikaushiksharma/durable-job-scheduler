@@ -7,19 +7,25 @@ import com.portfolio.scheduler.cron.CronScheduleRunner;
 import com.portfolio.scheduler.domain.JobStatus;
 import com.portfolio.scheduler.queue.JobQueue;
 import com.portfolio.scheduler.queue.JobRepository;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import java.time.Clock;
+import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.data.domain.Limit;
+import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.support.CronExpression;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 /** Operational surface: queue health, the dead letter queue, and cron administration. */
 @RestController
@@ -110,7 +116,8 @@ public class AdminController {
     }
 
     @PostMapping("/cron")
-    public Map<String, Object> createSchedule(@RequestBody CronRequest request) {
+    public Map<String, Object> createSchedule(@Valid @RequestBody CronRequest request) {
+        requireValidCron(request.cronExpression(), request.timezone());
         var schedule = schedules.save(CronSchedule.create(
                 UUID.randomUUID().toString(), request.name(), request.jobType(),
                 request.cronExpression(), request.timezone(), request.payload(),
@@ -131,9 +138,22 @@ public class AdminController {
     public List<String> preview(@RequestParam String cronExpression,
                                 @RequestParam(defaultValue = "UTC") String timezone,
                                 @RequestParam(defaultValue = "5") int count) {
+        requireValidCron(cronExpression, timezone);
         return materialiser.preview(cronExpression, timezone, count, clock.instant()).stream()
                 .map(Instant::toString)
                 .toList();
+    }
+
+    /** A schedule that cannot be parsed would be saved, then fail on every pass and never run. */
+    private static void requireValidCron(String cronExpression, String timezone) {
+        try {
+            CronExpression.parse(cronExpression);
+            if (timezone != null) {
+                ZoneId.of(timezone);
+            }
+        } catch (IllegalArgumentException | DateTimeException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);
+        }
     }
 
     public record CronRequest(@NotBlank String name, @NotBlank String jobType,
